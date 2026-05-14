@@ -121,8 +121,6 @@ const ESCALATION_RATE         = 0.025;
 const OM_COST_PER_KW          = 15;
 const ITC_RATE                = 0.30;
 const PROJECT_YEARS           = 25;
-const DEFAULT_INTERCONNECT_FEE = 1500; // flat permitting + interconnection cost ($)
-
 // Tiered installed cost curve: $/W declines with system size as fixed soft
 // costs (permitting, engineering, interconnection labor) are spread over more
 // watts and bulk equipment pricing kicks in. Anchors are industry estimates.
@@ -164,11 +162,11 @@ function calcIRR(cashFlows) {
 }
 
 // ─── 25-year cash flow model ──────────────────────────────────────────────────
-function buildCashFlows(systemKW, state, interconnectFee) {
+function buildCashFlows(systemKW, state) {
   const costPerWatt  = getCostPerWatt(systemKW);
   const hardwareCost = systemKW * 1000 * costPerWatt;
-  const totalCapex   = hardwareCost + interconnectFee; // interconnect not ITC-eligible
-  const itcCredit    = hardwareCost * ITC_RATE;        // ITC on hardware only
+  const totalCapex   = hardwareCost;
+  const itcCredit    = hardwareCost * ITC_RATE;
   const annualGen    = systemKW * KWH_PER_KW;
   const rate         = ELECTRICITY_RATES[state];
   const annualOM     = systemKW * OM_COST_PER_KW;
@@ -294,120 +292,8 @@ function CashFlowTable({ rows }) {
   );
 }
 
-// ─── EmailModal ───────────────────────────────────────────────────────────────
-function EmailModal({ onClose, state, systemKW, interconnectFee, model }) {
-  const [toEmail, setToEmail]   = React.useState('');
-  const [fromName, setFromName] = React.useState('');
-  const [note, setNote]         = React.useState('');
-  const [sent, setSent]         = React.useState(false);
-
-  const shareUrl = window.location.origin + window.location.pathname + encodeHash(state, systemKW);
-  const rate     = ELECTRICITY_RATES[state];
-  const itc      = model.hardwareCost * ITC_RATE;
-  const netCost  = model.totalCapex - itc;
-
-  const buildBody = () => {
-    const intro = fromName ? `${fromName} shared a solar project estimate with you via Fram Energy.\n\n` : '';
-    const noteText = note ? `Message: "${note}"\n\n` : '';
-    return (
-      intro + noteText +
-      `── SOLAR PROJECT ESTIMATE ──────────────────────\n` +
-      `State:              ${state}\n` +
-      `System size:        ${systemKW} kW DC\n` +
-      `Electricity rate:   ${(rate * 100).toFixed(2)} ¢/kWh\n\n` +
-      `── KEY METRICS ─────────────────────────────────\n` +
-      `Gross installed cost:  ${fmt.currency(model.totalCapex)}\n` +
-      `30% ITC credit:       −${fmt.currency(itc)}\n` +
-      `Net upfront cost:      ${fmt.currency(netCost)}\n` +
-      `Annual generation:     ${fmt.kwh(model.annualGen)}\n` +
-      `Project IRR:           ${fmt.pct(model.irrValue)}\n` +
-      `Payback period:        ${fmt.years(model.payback)}\n\n` +
-      `── ASSUMPTIONS ─────────────────────────────────\n` +
-      `• $${model.costPerWatt.toFixed(2)}/W installed cost (tiered by system size)\n` +
-      `• ${fmt.currency(interconnectFee)} interconnection & permitting fee (flat)\n` +
-      `• 1,400 kWh/kW/yr generation\n` +
-      `• 2.5%/yr electricity escalation\n` +
-      `• $15/kW/yr O&M (flat)\n` +
-      `• 30% ITC on hardware cost · All-equity\n\n` +
-      `View the full 25-year model:\n${shareUrl}\n\n` +
-      `────────────────────────────────────────────────\n` +
-      `Powered by Fram Energy · framenergy.com`
-    );
-  };
-
-  const handleSend = () => {
-    const subject = encodeURIComponent(`Solar Project Estimate — ${systemKW} kW in ${state}`);
-    const body    = encodeURIComponent(buildBody());
-    window.open(`mailto:${toEmail}?subject=${subject}&body=${body}`);
-    setSent(true);
-  };
-
-  return (
-    <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden">
-        {/* Header */}
-        <div className="px-6 py-5 flex items-center justify-between" style={{ background: '#0B1829' }}>
-          <div className="flex items-center gap-3">
-            <FramLogo size={24} />
-            <span className="font-bold text-white">Email Project Summary</span>
-          </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-white transition-colors text-xl leading-none">×</button>
-        </div>
-
-        {sent ? (
-          <div className="p-8 text-center">
-            <div className="text-5xl mb-3">📬</div>
-            <h3 className="text-lg font-bold text-slate-800 mb-2">Email client opened!</h3>
-            <p className="text-slate-500 text-sm mb-6">Your default email app opened with the pre-filled summary. Review and send it from there.</p>
-            <button onClick={onClose} className="px-6 py-2.5 rounded-xl text-white font-semibold text-sm transition-opacity hover:opacity-90"
-              style={{ background: '#0B1829' }}>Done</button>
-          </div>
-        ) : (
-          <div className="p-6 space-y-4">
-            {/* Preview strip */}
-            <div className="rounded-xl p-4 text-xs font-mono text-slate-700 bg-slate-50 border border-slate-200 space-y-1 leading-relaxed">
-              <div><span className="text-slate-400">System:</span> {systemKW} kW DC · {state}</div>
-              <div><span className="text-slate-400">Net cost:</span> {fmt.currency(netCost)}</div>
-              <div><span className="text-slate-400">IRR:</span> {fmt.pct(model.irrValue)} · Payback: {fmt.years(model.payback)}</div>
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 mb-1.5">Your name <span className="text-slate-400 font-normal">(optional)</span></label>
-              <input value={fromName} onChange={e => setFromName(e.target.value)} placeholder="Jane Smith"
-                className="w-full border border-slate-300 rounded-xl px-4 py-2.5 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-400" />
-            </div>
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 mb-1.5">Recipient email</label>
-              <input type="email" value={toEmail} onChange={e => setToEmail(e.target.value)} placeholder="customer@example.com"
-                className="w-full border border-slate-300 rounded-xl px-4 py-2.5 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-400" />
-            </div>
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 mb-1.5">Personal note <span className="text-slate-400 font-normal">(optional)</span></label>
-              <textarea value={note} onChange={e => setNote(e.target.value)} rows={2}
-                placeholder="Happy to walk you through the numbers..."
-                className="w-full border border-slate-300 rounded-xl px-4 py-2.5 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-400 resize-none" />
-            </div>
-            <div className="flex gap-3 pt-1">
-              <button onClick={onClose}
-                className="flex-1 py-2.5 rounded-xl border border-slate-300 text-slate-600 text-sm font-semibold hover:bg-slate-50 transition-colors">
-                Cancel
-              </button>
-              <button onClick={handleSend} disabled={!toEmail}
-                className="flex-1 py-2.5 rounded-xl text-white text-sm font-semibold transition-opacity disabled:opacity-40 hover:opacity-90"
-                style={{ background: '#0B1829' }}>
-                Open in Email App →
-              </button>
-            </div>
-            <p className="text-xs text-center text-slate-400">Opens your default email client with a pre-filled summary</p>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
 // ─── PrintableReport (rendered off-screen, triggered via window.print) ────────
-function PrintReport({ state, systemKW, interconnectFee, model }) {
+function PrintReport({ state, systemKW, model }) {
   const rate    = ELECTRICITY_RATES[state];
   const itc     = model.hardwareCost * ITC_RATE;
   const netCost = model.totalCapex - itc;
@@ -456,7 +342,6 @@ function PrintReport({ state, systemKW, interconnectFee, model }) {
         <div style={{ fontSize: 11, fontWeight: 700, color: '#94A3B8', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 8 }}>Model Assumptions</div>
         <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', fontSize: 12, color: '#475569' }}>
           <span>${model.costPerWatt.toFixed(2)}/W installed cost (tiered)</span>
-          <span>{fmt.currency(interconnectFee)} interconnection fee</span>
           <span>1,400 kWh/kW/yr generation</span>
           <span>2.5%/yr electricity escalation</span>
           <span>$15/kW/yr O&amp;M (flat)</span>
@@ -517,12 +402,9 @@ function ShareLinkToast({ onClose }) {
 function App() {
   // Restore from URL hash if present
   const initial = decodeHash();
-  const [state,          setState]          = React.useState(initial?.state    ?? 'California');
-  const [systemKW,       setSystemKW]       = React.useState(initial?.systemKW ?? 10);
-  const [inputText,      setInputText]      = React.useState(String(initial?.systemKW ?? 10));
-  const [interconnectFee, setInterconnectFee] = React.useState(DEFAULT_INTERCONNECT_FEE);
-  const [interconnectText, setInterconnectText] = React.useState(String(DEFAULT_INTERCONNECT_FEE));
-  const [showEmail, setShowEmail] = React.useState(false);
+  const [state,     setState]     = React.useState(initial?.state    ?? 'California');
+  const [systemKW,  setSystemKW]  = React.useState(initial?.systemKW ?? 10);
+  const [inputText, setInputText] = React.useState(String(initial?.systemKW ?? 10));
   const [showToast, setShowToast] = React.useState(false);
 
   // Keep URL hash in sync for shareable links
@@ -530,10 +412,7 @@ function App() {
     window.history.replaceState(null, '', encodeHash(state, systemKW));
   }, [state, systemKW]);
 
-  const model = React.useMemo(
-    () => buildCashFlows(systemKW, state, interconnectFee),
-    [systemKW, state, interconnectFee]
-  );
+  const model = React.useMemo(() => buildCashFlows(systemKW, state), [systemKW, state]);
 
   const handleKWChange = (e) => {
     const raw = e.target.value;
@@ -542,11 +421,34 @@ function App() {
     if (!isNaN(parsed) && parsed > 0 && parsed <= 10000) setSystemKW(parsed);
   };
 
-  const handleInterconnectChange = (e) => {
-    const raw = e.target.value;
-    setInterconnectText(raw);
-    const parsed = parseFloat(raw);
-    if (!isNaN(parsed) && parsed >= 0) setInterconnectFee(parsed);
+  const handleDownloadCSV = () => {
+    const rate = ELECTRICITY_RATES[state];
+    const headers = ['Year', 'Revenue ($)', 'O&M Cost ($)', 'ITC Credit ($)', 'Capex ($)', 'Net Cash Flow ($)', 'Cumulative CF ($)'];
+    const dataRows = model.rows.map(r => [
+      r.year === 0 ? 'Year 0' : `Year ${r.year}`,
+      r.revenue > 0  ? r.revenue.toFixed(2)   : '0',
+      r.om > 0       ? (-r.om).toFixed(2)     : '0',
+      r.itcCredit > 0 ? r.itcCredit.toFixed(2) : '0',
+      r.capex < 0    ? r.capex.toFixed(2)     : '0',
+      r.netCF.toFixed(2),
+      r.cumulativeCF.toFixed(2),
+    ]);
+    const meta = [
+      [`Fram Energy Solar Project Calculator`],
+      [`State: ${state}`, `System Size: ${systemKW} kW DC`, `Electricity Rate: ${(rate * 100).toFixed(2)} cents/kWh`],
+      [`Installed Cost: $${model.costPerWatt.toFixed(2)}/W (tiered)`, `IRR: ${fmt.pct(model.irrValue)}`, `Payback: ${fmt.years(model.payback)}`],
+      [],
+    ];
+    const csv = [...meta, headers, ...dataRows]
+      .map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url  = URL.createObjectURL(blob);
+    const a    = document.createElement('a');
+    a.href     = url;
+    a.download = `fram-solar-${state.replace(/\s+/g, '-').toLowerCase()}-${systemKW}kw.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const handleGenerateReport = () => {
@@ -567,10 +469,9 @@ function App() {
   return (
     <div className="min-h-screen bg-fram-light">
       {/* Hidden print-only report */}
-      <PrintReport state={state} systemKW={systemKW} interconnectFee={interconnectFee} model={model} />
+      <PrintReport state={state} systemKW={systemKW} model={model} />
 
       {/* Modals */}
-      {showEmail && <EmailModal onClose={() => setShowEmail(false)} state={state} systemKW={systemKW} interconnectFee={interconnectFee} model={model} />}
       {showToast && <ShareLinkToast onClose={() => setShowToast(false)} />}
 
       {/* ── Header ── */}
@@ -596,13 +497,13 @@ function App() {
                 </svg>
                 Copy Link
               </button>
-              <button onClick={() => setShowEmail(true)}
+              <button onClick={handleDownloadCSV}
                 className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold border transition-all hover:bg-white/10"
                 style={{ borderColor: '#1A3350', color: '#94A3B8' }}>
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 16v2a2 2 0 002 2h14a2 2 0 002-2v-2M7 10l5 5 5-5M12 15V3" />
                 </svg>
-                Email Summary
+                Export CSV
               </button>
               <button onClick={handleGenerateReport}
                 className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition-all"
@@ -625,7 +526,7 @@ function App() {
         {/* ── Inputs ── */}
         <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
           <h2 className="text-xs font-bold uppercase tracking-widest mb-5" style={{ color: '#94A3B8' }}>Project Inputs</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
 
             <div className="flex flex-col gap-1.5">
               <label className="text-sm font-semibold text-slate-700">US State</label>
@@ -649,20 +550,6 @@ function App() {
                 <span className="font-semibold" style={{ color: '#3DD598' }}>${model.costPerWatt.toFixed(2)}/W</span>
                 {' '}(tiered) · {fmt.currency(model.hardwareCost)} hardware
               </span>
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <label className="text-sm font-semibold text-slate-700">
-                Interconnection &amp; Permitting Fee
-              </label>
-              <div className="flex items-center border border-slate-300 rounded-xl overflow-hidden">
-                <span className="px-4 py-3 bg-slate-50 text-slate-500 text-sm border-r border-slate-300 select-none">$</span>
-                <input type="number" min="0" max="100000" step="100"
-                  value={interconnectText} onChange={handleInterconnectChange}
-                  className="flex-1 px-4 py-3 text-slate-800 text-sm outline-none bg-white"
-                  placeholder="1500" />
-              </div>
-              <span className="text-xs text-slate-400">Flat fee · not ITC-eligible</span>
             </div>
           </div>
         </section>
@@ -692,7 +579,6 @@ function App() {
           {[
             ['⚡', 'Generation', '1,400 kWh/kW/yr'],
             ['🔧', 'Installed cost', `$${model.costPerWatt.toFixed(2)}/W (tiered)`],
-            ['🔌', 'Interconnection', fmt.currency(interconnectFee)],
             ['🔩', 'O&M', '$15/kW/yr'],
             ['📈', 'Escalation', '2.5%/yr'],
             ['💰', 'ITC', '30% on hardware'],
