@@ -116,12 +116,39 @@ const ELECTRICITY_RATES = {
 const STATES = Object.keys(ELECTRICITY_RATES).sort();
 
 // ─── Financial model constants ────────────────────────────────────────────────
-const COST_PER_WATT   = 2.50;
-const KWH_PER_KW      = 1400;
-const ESCALATION_RATE = 0.025;
-const OM_COST_PER_KW  = 15;
-const ITC_RATE        = 0.30;
-const PROJECT_YEARS   = 25;
+const KWH_PER_KW              = 1400;
+const ESCALATION_RATE         = 0.025;
+const OM_COST_PER_KW          = 15;
+const ITC_RATE                = 0.30;
+const PROJECT_YEARS           = 25;
+const DEFAULT_INTERCONNECT_FEE = 1500; // flat permitting + interconnection cost ($)
+
+// Tiered installed cost curve: $/W declines with system size as fixed soft
+// costs (permitting, engineering, interconnection labor) are spread over more
+// watts and bulk equipment pricing kicks in. Anchors are industry estimates.
+const COST_CURVE = [
+  [1,    3.50],
+  [5,    3.00],
+  [10,   2.70],
+  [25,   2.40],
+  [50,   2.10],
+  [100,  1.80],
+  [500,  1.50],
+  [1000, 1.30],
+];
+
+function getCostPerWatt(systemKW) {
+  if (systemKW <= COST_CURVE[0][0]) return COST_CURVE[0][1];
+  if (systemKW >= COST_CURVE[COST_CURVE.length - 1][0]) return COST_CURVE[COST_CURVE.length - 1][1];
+  for (let i = 0; i < COST_CURVE.length - 1; i++) {
+    const [x1, y1] = COST_CURVE[i];
+    const [x2, y2] = COST_CURVE[i + 1];
+    if (systemKW >= x1 && systemKW <= x2) {
+      const t = (systemKW - x1) / (x2 - x1);
+      return y1 + t * (y2 - y1);
+    }
+  }
+}
 
 // ─── IRR via bisection ────────────────────────────────────────────────────────
 function calcIRR(cashFlows) {
@@ -137,17 +164,19 @@ function calcIRR(cashFlows) {
 }
 
 // ─── 25-year cash flow model ──────────────────────────────────────────────────
-function buildCashFlows(systemKW, state) {
-  const upfrontCost = systemKW * 1000 * COST_PER_WATT;
-  const itcCredit   = upfrontCost * ITC_RATE;
-  const annualGen   = systemKW * KWH_PER_KW;
-  const rate        = ELECTRICITY_RATES[state];
-  const annualOM    = systemKW * OM_COST_PER_KW;
+function buildCashFlows(systemKW, state, interconnectFee) {
+  const costPerWatt  = getCostPerWatt(systemKW);
+  const hardwareCost = systemKW * 1000 * costPerWatt;
+  const totalCapex   = hardwareCost + interconnectFee; // interconnect not ITC-eligible
+  const itcCredit    = hardwareCost * ITC_RATE;        // ITC on hardware only
+  const annualGen    = systemKW * KWH_PER_KW;
+  const rate         = ELECTRICITY_RATES[state];
+  const annualOM     = systemKW * OM_COST_PER_KW;
 
   const rows = [];
 
-  const year0Net = -upfrontCost + itcCredit;
-  rows.push({ year: 0, revenue: 0, itcCredit, capex: -upfrontCost, om: 0, netCF: year0Net, cumulativeCF: year0Net });
+  const year0Net = -totalCapex + itcCredit;
+  rows.push({ year: 0, revenue: 0, itcCredit, capex: -totalCapex, om: 0, netCF: year0Net, cumulativeCF: year0Net });
 
   for (let n = 1; n <= PROJECT_YEARS; n++) {
     const revenue      = annualGen * rate * Math.pow(1 + ESCALATION_RATE, n - 1);
@@ -167,7 +196,7 @@ function buildCashFlows(systemKW, state) {
     }
   }
 
-  return { rows, upfrontCost, annualGen, irrValue, payback };
+  return { rows, totalCapex, hardwareCost, costPerWatt, annualGen, irrValue, payback };
 }
 
 // ─── Formatting helpers ───────────────────────────────────────────────────────
@@ -266,7 +295,7 @@ function CashFlowTable({ rows }) {
 }
 
 // ─── EmailModal ───────────────────────────────────────────────────────────────
-function EmailModal({ onClose, state, systemKW, model }) {
+function EmailModal({ onClose, state, systemKW, interconnectFee, model }) {
   const [toEmail, setToEmail]   = React.useState('');
   const [fromName, setFromName] = React.useState('');
   const [note, setNote]         = React.useState('');
@@ -274,7 +303,8 @@ function EmailModal({ onClose, state, systemKW, model }) {
 
   const shareUrl = window.location.origin + window.location.pathname + encodeHash(state, systemKW);
   const rate     = ELECTRICITY_RATES[state];
-  const netCost  = model.upfrontCost * (1 - ITC_RATE);
+  const itc      = model.hardwareCost * ITC_RATE;
+  const netCost  = model.totalCapex - itc;
 
   const buildBody = () => {
     const intro = fromName ? `${fromName} shared a solar project estimate with you via Fram Energy.\n\n` : '';
@@ -286,18 +316,19 @@ function EmailModal({ onClose, state, systemKW, model }) {
       `System size:        ${systemKW} kW DC\n` +
       `Electricity rate:   ${(rate * 100).toFixed(2)} ¢/kWh\n\n` +
       `── KEY METRICS ─────────────────────────────────\n` +
-      `Gross installed cost:  ${fmt.currency(model.upfrontCost)}\n` +
-      `30% ITC credit:       −${fmt.currency(model.upfrontCost * ITC_RATE)}\n` +
+      `Gross installed cost:  ${fmt.currency(model.totalCapex)}\n` +
+      `30% ITC credit:       −${fmt.currency(itc)}\n` +
       `Net upfront cost:      ${fmt.currency(netCost)}\n` +
       `Annual generation:     ${fmt.kwh(model.annualGen)}\n` +
       `Project IRR:           ${fmt.pct(model.irrValue)}\n` +
       `Payback period:        ${fmt.years(model.payback)}\n\n` +
       `── ASSUMPTIONS ─────────────────────────────────\n` +
-      `• $2.50/W all-in installed cost\n` +
+      `• $${model.costPerWatt.toFixed(2)}/W installed cost (tiered by system size)\n` +
+      `• ${fmt.currency(interconnectFee)} interconnection & permitting fee (flat)\n` +
       `• 1,400 kWh/kW/yr generation\n` +
       `• 2.5%/yr electricity escalation\n` +
       `• $15/kW/yr O&M (flat)\n` +
-      `• All-equity (no financing)\n\n` +
+      `• 30% ITC on hardware cost · All-equity\n\n` +
       `View the full 25-year model:\n${shareUrl}\n\n` +
       `────────────────────────────────────────────────\n` +
       `Powered by Fram Energy · framenergy.com`
@@ -376,9 +407,10 @@ function EmailModal({ onClose, state, systemKW, model }) {
 }
 
 // ─── PrintableReport (rendered off-screen, triggered via window.print) ────────
-function PrintReport({ state, systemKW, model }) {
+function PrintReport({ state, systemKW, interconnectFee, model }) {
   const rate    = ELECTRICITY_RATES[state];
-  const netCost = model.upfrontCost * (1 - ITC_RATE);
+  const itc     = model.hardwareCost * ITC_RATE;
+  const netCost = model.totalCapex - itc;
 
   return (
     <div id="print-report" className="print-only" style={{ fontFamily: 'Inter, sans-serif' }}>
@@ -406,7 +438,7 @@ function PrintReport({ state, systemKW, model }) {
       {/* Metrics */}
       <div style={{ padding: '0 32px 24px', display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 16 }}>
         {[
-          { label: 'Net Upfront Cost', val: fmt.currency(netCost), sub: `Gross: ${fmt.currency(model.upfrontCost)} less 30% ITC` },
+          { label: 'Net Upfront Cost', val: fmt.currency(netCost), sub: `Gross: ${fmt.currency(model.totalCapex)} less ${fmt.currency(itc)} ITC` },
           { label: 'Annual Generation', val: fmt.kwh(model.annualGen), sub: `${KWH_PER_KW} kWh/kW · ${systemKW} kW` },
           { label: 'Project IRR', val: fmt.pct(model.irrValue), sub: '25-yr unlevered return' },
           { label: 'Payback Period', val: fmt.years(model.payback), sub: 'Simple cash payback' },
@@ -423,12 +455,12 @@ function PrintReport({ state, systemKW, model }) {
       <div style={{ padding: '0 32px 24px' }}>
         <div style={{ fontSize: 11, fontWeight: 700, color: '#94A3B8', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 8 }}>Model Assumptions</div>
         <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', fontSize: 12, color: '#475569' }}>
-          <span>$2.50/W installed cost</span>
+          <span>${model.costPerWatt.toFixed(2)}/W installed cost (tiered)</span>
+          <span>{fmt.currency(interconnectFee)} interconnection fee</span>
           <span>1,400 kWh/kW/yr generation</span>
           <span>2.5%/yr electricity escalation</span>
           <span>$15/kW/yr O&amp;M (flat)</span>
-          <span>30% ITC in Year 0</span>
-          <span>All-equity, no financing</span>
+          <span>30% ITC on hardware · All-equity</span>
         </div>
       </div>
 
@@ -485,9 +517,11 @@ function ShareLinkToast({ onClose }) {
 function App() {
   // Restore from URL hash if present
   const initial = decodeHash();
-  const [state,     setState]     = React.useState(initial?.state    ?? 'California');
-  const [systemKW,  setSystemKW]  = React.useState(initial?.systemKW ?? 10);
-  const [inputText, setInputText] = React.useState(String(initial?.systemKW ?? 10));
+  const [state,          setState]          = React.useState(initial?.state    ?? 'California');
+  const [systemKW,       setSystemKW]       = React.useState(initial?.systemKW ?? 10);
+  const [inputText,      setInputText]      = React.useState(String(initial?.systemKW ?? 10));
+  const [interconnectFee, setInterconnectFee] = React.useState(DEFAULT_INTERCONNECT_FEE);
+  const [interconnectText, setInterconnectText] = React.useState(String(DEFAULT_INTERCONNECT_FEE));
   const [showEmail, setShowEmail] = React.useState(false);
   const [showToast, setShowToast] = React.useState(false);
 
@@ -496,13 +530,23 @@ function App() {
     window.history.replaceState(null, '', encodeHash(state, systemKW));
   }, [state, systemKW]);
 
-  const model = React.useMemo(() => buildCashFlows(systemKW, state), [systemKW, state]);
+  const model = React.useMemo(
+    () => buildCashFlows(systemKW, state, interconnectFee),
+    [systemKW, state, interconnectFee]
+  );
 
   const handleKWChange = (e) => {
     const raw = e.target.value;
     setInputText(raw);
     const parsed = parseFloat(raw);
     if (!isNaN(parsed) && parsed > 0 && parsed <= 10000) setSystemKW(parsed);
+  };
+
+  const handleInterconnectChange = (e) => {
+    const raw = e.target.value;
+    setInterconnectText(raw);
+    const parsed = parseFloat(raw);
+    if (!isNaN(parsed) && parsed >= 0) setInterconnectFee(parsed);
   };
 
   const handleGenerateReport = () => {
@@ -523,10 +567,10 @@ function App() {
   return (
     <div className="min-h-screen bg-fram-light">
       {/* Hidden print-only report */}
-      <PrintReport state={state} systemKW={systemKW} model={model} />
+      <PrintReport state={state} systemKW={systemKW} interconnectFee={interconnectFee} model={model} />
 
       {/* Modals */}
-      {showEmail && <EmailModal onClose={() => setShowEmail(false)} state={state} systemKW={systemKW} model={model} />}
+      {showEmail && <EmailModal onClose={() => setShowEmail(false)} state={state} systemKW={systemKW} interconnectFee={interconnectFee} model={model} />}
       {showToast && <ShareLinkToast onClose={() => setShowToast(false)} />}
 
       {/* ── Header ── */}
@@ -581,13 +625,12 @@ function App() {
         {/* ── Inputs ── */}
         <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
           <h2 className="text-xs font-bold uppercase tracking-widest mb-5" style={{ color: '#94A3B8' }}>Project Inputs</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
 
             <div className="flex flex-col gap-1.5">
               <label className="text-sm font-semibold text-slate-700">US State</label>
               <select value={state} onChange={(e) => setState(e.target.value)}
-                className="border border-slate-300 rounded-xl px-4 py-3 text-slate-800 bg-white focus:outline-none cursor-pointer text-sm"
-                style={{ '--tw-ring-color': '#3DD598' }}>
+                className="border border-slate-300 rounded-xl px-4 py-3 text-slate-800 bg-white focus:outline-none cursor-pointer text-sm">
                 {STATES.map(s => <option key={s} value={s}>{s}</option>)}
               </select>
               <span className="text-xs text-slate-400">Residential avg: {(rate * 100).toFixed(2)} ¢/kWh</span>
@@ -595,14 +638,31 @@ function App() {
 
             <div className="flex flex-col gap-1.5">
               <label className="text-sm font-semibold text-slate-700">System Size (kW DC)</label>
-              <div className="flex items-center border border-slate-300 rounded-xl overflow-hidden focus-within:ring-2" style={{ '--tw-ring-color': '#3DD598' }}>
+              <div className="flex items-center border border-slate-300 rounded-xl overflow-hidden">
                 <input type="number" min="0.1" max="10000" step="0.5"
                   value={inputText} onChange={handleKWChange}
                   className="flex-1 px-4 py-3 text-slate-800 text-sm outline-none bg-white"
                   placeholder="e.g. 10" />
                 <span className="px-4 py-3 bg-slate-50 text-slate-500 text-sm border-l border-slate-300 select-none">kW</span>
               </div>
-              <span className="text-xs text-slate-400">Installed cost: {fmt.currency(systemKW * 1000 * COST_PER_WATT)} at $2.50/W</span>
+              <span className="text-xs text-slate-400">
+                <span className="font-semibold" style={{ color: '#3DD598' }}>${model.costPerWatt.toFixed(2)}/W</span>
+                {' '}(tiered) · {fmt.currency(model.hardwareCost)} hardware
+              </span>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-semibold text-slate-700">
+                Interconnection &amp; Permitting Fee
+              </label>
+              <div className="flex items-center border border-slate-300 rounded-xl overflow-hidden">
+                <span className="px-4 py-3 bg-slate-50 text-slate-500 text-sm border-r border-slate-300 select-none">$</span>
+                <input type="number" min="0" max="100000" step="100"
+                  value={interconnectText} onChange={handleInterconnectChange}
+                  className="flex-1 px-4 py-3 text-slate-800 text-sm outline-none bg-white"
+                  placeholder="1500" />
+              </div>
+              <span className="text-xs text-slate-400">Flat fee · not ITC-eligible</span>
             </div>
           </div>
         </section>
@@ -612,8 +672,8 @@ function App() {
           <h2 className="text-xs font-bold uppercase tracking-widest mb-4" style={{ color: '#94A3B8' }}>Project Summary</h2>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <MetricCard label="Net Upfront Cost"
-              value={fmt.currency(model.upfrontCost * (1 - ITC_RATE))}
-              sub={`Gross: ${fmt.currency(model.upfrontCost)} · ITC: −${fmt.currency(model.upfrontCost * ITC_RATE)}`} />
+              value={fmt.currency(model.totalCapex - model.hardwareCost * ITC_RATE)}
+              sub={`Gross: ${fmt.currency(model.totalCapex)} · ITC: −${fmt.currency(model.hardwareCost * ITC_RATE)}`} />
             <MetricCard label="Annual Generation"
               value={fmt.kwh(model.annualGen)}
               sub={`${KWH_PER_KW.toLocaleString()} kWh/kW · ${systemKW} kW system`} />
@@ -631,10 +691,11 @@ function App() {
         <div className="flex flex-wrap gap-2">
           {[
             ['⚡', 'Generation', '1,400 kWh/kW/yr'],
-            ['🔧', 'Installed cost', '$2.50/W'],
+            ['🔧', 'Installed cost', `$${model.costPerWatt.toFixed(2)}/W (tiered)`],
+            ['🔌', 'Interconnection', fmt.currency(interconnectFee)],
             ['🔩', 'O&M', '$15/kW/yr'],
             ['📈', 'Escalation', '2.5%/yr'],
-            ['💰', 'ITC', '30% Year 0'],
+            ['💰', 'ITC', '30% on hardware'],
             ['🏦', 'Financing', 'All equity'],
           ].map(([icon, k, v]) => (
             <span key={k} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white border border-slate-200 text-xs text-slate-600 shadow-sm">
