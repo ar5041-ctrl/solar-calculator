@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Solar Project Calculator — Fram Energy</title>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            brand: {
+              50:  '#f0fdf4',
+              100: '#dcfce7',
+              500: '#22c55e',
+              600: '#16a34a',
+              700: '#15803d',
+              800: '#166534',
+              900: '#14532d',
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    body { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
+    /* Subtle scrollbar for the table */
+    .table-scroll::-webkit-scrollbar { height: 6px; }
+    .table-scroll::-webkit-scrollbar-track { background: #f1f5f9; }
+    .table-scroll::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+  </style>
+</head>
+<body class="bg-slate-50 min-h-screen">
+
+<div id="root"></div>
+
+<script type="text/babel">
+// ─── Electricity rates by state ($/kWh) ─────────────────────────────────────
+// Source: electricchoice.com residential average rates
+const ELECTRICITY_RATES = {
+  "Alabama":              0.1679,
+  "Alaska":               0.2657,
+  "Arizona":              0.1562,
+  "Arkansas":             0.1332,
+  "California":           0.3375,
+  "Colorado":             0.1633,
+  "Connecticut":          0.2784,
+  "Delaware":             0.1839,
+  "District of Columbia": 0.2403,
+  "Florida":              0.1577,
+  "Georgia":              0.1460,
+  "Hawaii":               0.4200,
+  "Idaho":                0.1251,
+  "Illinois":             0.1882,
+  "Indiana":              0.1742,
+  "Iowa":                 0.1354,
+  "Kansas":               0.1523,
+  "Kentucky":             0.1368,
+  "Louisiana":            0.1244,
+  "Maine":                0.2955,
+  "Maryland":             0.2240,
+  "Massachusetts":        0.3151,
+  "Michigan":             0.2055,
+  "Minnesota":            0.1644,
+  "Mississippi":          0.1453,
+  "Missouri":             0.1301,
+  "Montana":              0.1433,
+  "Nebraska":             0.1319,
+  "Nevada":               0.1383,
+  "New Hampshire":        0.2739,
+  "New Jersey":           0.2265,
+  "New Mexico":           0.1500,
+  "New York":             0.2707,
+  "North Carolina":       0.1512,
+  "North Dakota":         0.1287,
+  "Ohio":                 0.1793,
+  "Oklahoma":             0.1448,
+  "Oregon":               0.1623,
+  "Pennsylvania":         0.2058,
+  "Rhode Island":         0.3130,
+  "South Carolina":       0.1571,
+  "South Dakota":         0.1415,
+  "Tennessee":            0.1312,
+  "Texas":                0.1618,
+  "Utah":                 0.1375,
+  "Vermont":              0.2489,
+  "Virginia":             0.1643,
+  "Washington":           0.1412,
+  "West Virginia":        0.1626,
+  "Wisconsin":            0.1845,
+  "Wyoming":              0.1518,
+};
+
+const STATES = Object.keys(ELECTRICITY_RATES).sort();
+
+// ─── Financial model constants ────────────────────────────────────────────────
+const COST_PER_WATT    = 2.50;   // $/W installed
+const KWH_PER_KW       = 1400;   // kWh/kW/year (location-agnostic)
+const ESCALATION_RATE  = 0.025;  // electricity price escalation
+const OM_COST_PER_KW   = 15;     // $/kW/year O&M
+const ITC_RATE         = 0.30;   // 30% Investment Tax Credit
+const PROJECT_YEARS    = 25;
+
+// ─── IRR via bisection (robust across all project economics) ─────────────────
+function calcIRR(cashFlows) {
+  const npv = (r) =>
+    cashFlows.reduce((sum, cf, t) => sum + cf / Math.pow(1 + r, t), 0);
+
+  // Verify sign change exists (IRR requires at least one sign change in NPV)
+  if (npv(-0.9999) * npv(5.0) > 0) return null;
+
+  let lo = -0.9999, hi = 5.0;
+  for (let i = 0; i < 300; i++) {
+    const mid = (lo + hi) / 2;
+    if (Math.abs(hi - lo) < 1e-9) break;
+    npv(mid) > 0 ? (lo = mid) : (hi = mid);
+  }
+  return (lo + hi) / 2;
+}
+
+// ─── Build 25-year cash flow model ───────────────────────────────────────────
+function buildCashFlows(systemKW, state) {
+  const upfrontCost   = systemKW * 1000 * COST_PER_WATT;  // total installed cost
+  const itcCredit     = upfrontCost * ITC_RATE;            // 30% ITC received Y0
+  const annualGen     = systemKW * KWH_PER_KW;             // kWh/year
+  const rate          = ELECTRICITY_RATES[state];          // $/kWh
+  const annualOM      = systemKW * OM_COST_PER_KW;         // $/year flat
+
+  const rows = [];
+
+  // Year 0: capital outflow + ITC credit
+  const year0Net = -upfrontCost + itcCredit;
+  rows.push({
+    year:        0,
+    revenue:     0,
+    itcCredit:   itcCredit,
+    capex:       -upfrontCost,
+    om:          0,
+    netCF:       year0Net,
+    cumulativeCF: year0Net,
+  });
+
+  // Years 1–25: operating cash flows
+  for (let n = 1; n <= PROJECT_YEARS; n++) {
+    // Electricity rate escalates 2.5% per year starting Year 1
+    const annualRevenue = annualGen * rate * Math.pow(1 + ESCALATION_RATE, n - 1);
+    const netCF = annualRevenue - annualOM;
+    const cumulativeCF = rows[n - 1].cumulativeCF + netCF;
+    rows.push({
+      year:        n,
+      revenue:     annualRevenue,
+      itcCredit:   0,
+      capex:       0,
+      om:          annualOM,
+      netCF:       netCF,
+      cumulativeCF: cumulativeCF,
+    });
+  }
+
+  // Scalar metrics
+  const irrValue = calcIRR(rows.map(r => r.netCF));
+
+  // Simple payback: first year cumulative CF turns non-negative
+  let payback = null;
+  for (let i = 1; i < rows.length; i++) {
+    if (rows[i].cumulativeCF >= 0) {
+      // Linear interpolation between year i-1 and i
+      const prev = rows[i - 1].cumulativeCF;
+      const curr = rows[i].cumulativeCF;
+      payback = (i - 1) + (-prev) / (curr - prev);
+      break;
+    }
+  }
+
+  return { rows, upfrontCost, annualGen, irrValue, payback };
+}
+
+// ─── Formatting helpers ───────────────────────────────────────────────────────
+const fmt = {
+  currency: (v) =>
+    new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(v),
+  pct: (v) =>
+    v == null ? '—' : (v * 100).toFixed(1) + '%',
+  years: (v) =>
+    v == null ? '> 25 yrs' : v.toFixed(1) + ' yrs',
+  kwh: (v) =>
+    new Intl.NumberFormat('en-US').format(Math.round(v)) + ' kWh',
+};
+
+// ─── Components ───────────────────────────────────────────────────────────────
+
+function MetricCard({ label, value, sub, highlight }) {
+  return (
+    <div className={`rounded-2xl border p-5 flex flex-col gap-1 ${
+      highlight
+        ? 'bg-brand-700 border-brand-600 text-white'
+        : 'bg-white border-slate-200 text-slate-800'
+    }`}>
+      <span className={`text-xs font-semibold uppercase tracking-widest ${
+        highlight ? 'text-brand-100' : 'text-slate-400'
+      }`}>{label}</span>
+      <span className="text-3xl font-bold leading-tight">{value}</span>
+      {sub && (
+        <span className={`text-xs mt-1 ${highlight ? 'text-brand-100' : 'text-slate-400'}`}>
+          {sub}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function CashFlowTable({ rows }) {
+  // Color coding helpers
+  const cfColor = (v) =>
+    v >= 0 ? 'text-emerald-600 font-medium' : 'text-rose-500 font-medium';
+
+  return (
+    <div className="overflow-x-auto table-scroll rounded-xl border border-slate-200 bg-white">
+      <table className="w-full text-sm text-right">
+        <thead>
+          <tr className="bg-slate-800 text-slate-200 text-xs uppercase tracking-wider">
+            <th className="px-4 py-3 text-left">Year</th>
+            <th className="px-4 py-3">Revenue</th>
+            <th className="px-4 py-3">O&amp;M Cost</th>
+            <th className="px-4 py-3">ITC Credit</th>
+            <th className="px-4 py-3">Capex</th>
+            <th className="px-4 py-3">Net Cash Flow</th>
+            <th className="px-4 py-3">Cumulative CF</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, idx) => (
+            <tr
+              key={row.year}
+              className={`border-t border-slate-100 transition-colors ${
+                idx % 2 === 0 ? 'bg-white' : 'bg-slate-50'
+              } hover:bg-brand-50`}
+            >
+              <td className="px-4 py-2.5 text-left font-semibold text-slate-700">
+                {row.year === 0 ? 'Year 0' : `Year ${row.year}`}
+              </td>
+              <td className="px-4 py-2.5 text-slate-600">
+                {row.revenue > 0 ? fmt.currency(row.revenue) : '—'}
+              </td>
+              <td className="px-4 py-2.5 text-slate-600">
+                {row.om > 0 ? fmt.currency(-row.om) : '—'}
+              </td>
+              <td className="px-4 py-2.5 text-emerald-600 font-medium">
+                {row.itcCredit > 0 ? '+' + fmt.currency(row.itcCredit) : '—'}
+              </td>
+              <td className="px-4 py-2.5 text-rose-500 font-medium">
+                {row.capex < 0 ? fmt.currency(row.capex) : '—'}
+              </td>
+              <td className={`px-4 py-2.5 ${cfColor(row.netCF)}`}>
+                {row.netCF >= 0 ? '+' : ''}{fmt.currency(row.netCF)}
+              </td>
+              <td className={`px-4 py-2.5 ${cfColor(row.cumulativeCF)}`}>
+                {row.cumulativeCF >= 0 ? '+' : ''}{fmt.currency(row.cumulativeCF)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// ─── Main App ─────────────────────────────────────────────────────────────────
+function App() {
+  const [state, setState] = React.useState('California');
+  const [systemKW, setSystemKW] = React.useState(10);
+  const [inputText, setInputText] = React.useState('10');
+
+  // Derived model (recomputed on every input change)
+  const model = React.useMemo(
+    () => buildCashFlows(systemKW, state),
+    [systemKW, state]
+  );
+
+  const handleKWChange = (e) => {
+    const raw = e.target.value;
+    setInputText(raw);
+    const parsed = parseFloat(raw);
+    if (!isNaN(parsed) && parsed > 0 && parsed <= 10000) {
+      setSystemKW(parsed);
+    }
+  };
+
+  const electricityRate = ELECTRICITY_RATES[state];
+
+  return (
+    <div className="min-h-screen bg-slate-50">
+      {/* Header */}
+      <header className="bg-slate-900 text-white px-6 py-4 shadow-lg">
+        <div className="max-w-6xl mx-auto flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            {/* Solar icon */}
+            <svg className="w-8 h-8 text-yellow-400" fill="currentColor" viewBox="0 0 24 24">
+              <path d="M12 2a1 1 0 011 1v1a1 1 0 01-2 0V3a1 1 0 011-1zm0 16a1 1 0 011 1v1a1 1 0 01-2 0v-1a1 1 0 011-1zm8-8a1 1 0 010 2h-1a1 1 0 010-2h1zM4 12a1 1 0 010 2H3a1 1 0 010-2h1zm13.657-5.657a1 1 0 010 1.414l-.707.707a1 1 0 01-1.414-1.414l.707-.707a1 1 0 011.414 0zM6.343 17.657a1 1 0 010 1.414l-.707.707a1 1 0 01-1.414-1.414l.707-.707a1 1 0 011.414 0zM17.657 17.657a1 1 0 01-1.414 0l-.707-.707a1 1 0 011.414-1.414l.707.707a1 1 0 010 1.414zM6.343 6.343a1 1 0 01-1.414 0l-.707-.707A1 1 0 015.636 4.22l.707.707a1 1 0 010 1.414zM12 7a5 5 0 100 10A5 5 0 0012 7z"/>
+            </svg>
+            <div>
+              <h1 className="text-lg font-bold leading-none">Solar Project Calculator</h1>
+              <p className="text-slate-400 text-xs mt-0.5">25-Year Financial Model</p>
+            </div>
+          </div>
+          <span className="text-slate-400 text-sm hidden sm:block">Fram Energy</span>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto px-4 py-8 space-y-8">
+
+        {/* ── Input panel ── */}
+        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+          <h2 className="text-sm font-semibold uppercase tracking-widest text-slate-400 mb-5">
+            Project Inputs
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+
+            {/* State */}
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-semibold text-slate-700">
+                US State
+              </label>
+              <select
+                value={state}
+                onChange={(e) => setState(e.target.value)}
+                className="border border-slate-300 rounded-xl px-4 py-3 text-slate-800 bg-white
+                           focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent
+                           cursor-pointer text-sm"
+              >
+                {STATES.map(s => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+              </select>
+              <span className="text-xs text-slate-400">
+                Residential rate: {(electricityRate * 100).toFixed(2)} ¢/kWh
+              </span>
+            </div>
+
+            {/* System size */}
+            <div className="flex flex-col gap-1.5">
+              <label className="text-sm font-semibold text-slate-700">
+                System Size (kW DC)
+              </label>
+              <div className="flex items-center border border-slate-300 rounded-xl overflow-hidden
+                              focus-within:ring-2 focus-within:ring-brand-500 focus-within:border-transparent">
+                <input
+                  type="number"
+                  min="0.1"
+                  max="10000"
+                  step="0.5"
+                  value={inputText}
+                  onChange={handleKWChange}
+                  className="flex-1 px-4 py-3 text-slate-800 text-sm outline-none bg-white"
+                  placeholder="e.g. 10"
+                />
+                <span className="px-4 py-3 bg-slate-50 text-slate-500 text-sm border-l border-slate-300 select-none">
+                  kW
+                </span>
+              </div>
+              <span className="text-xs text-slate-400">
+                Installed cost: {fmt.currency(systemKW * 1000 * COST_PER_WATT)} at $2.50/W
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* ── Key metrics ── */}
+        <section>
+          <h2 className="text-sm font-semibold uppercase tracking-widest text-slate-400 mb-4">
+            Project Summary
+          </h2>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <MetricCard
+              label="Upfront Cost (Net ITC)"
+              value={fmt.currency(model.upfrontCost * (1 - ITC_RATE))}
+              sub={`Gross: ${fmt.currency(model.upfrontCost)} · ITC: −${fmt.currency(model.upfrontCost * ITC_RATE)}`}
+            />
+            <MetricCard
+              label="Annual Generation"
+              value={fmt.kwh(model.annualGen)}
+              sub={`${KWH_PER_KW.toLocaleString()} kWh/kW · ${systemKW} kW system`}
+            />
+            <MetricCard
+              label="Project IRR"
+              value={fmt.pct(model.irrValue)}
+              sub="25-year unlevered return"
+              highlight={model.irrValue != null && model.irrValue > 0}
+            />
+            <MetricCard
+              label="Payback Period"
+              value={fmt.years(model.payback)}
+              sub="Simple cash payback"
+            />
+          </div>
+        </section>
+
+        {/* ── Assumptions callout ── */}
+        <div className="bg-amber-50 border border-amber-200 rounded-xl px-5 py-3 text-xs text-amber-800 flex flex-wrap gap-x-6 gap-y-1">
+          <span><strong>Generation:</strong> 1,400 kWh/kW/yr (flat)</span>
+          <span><strong>Installed cost:</strong> $2.50/W</span>
+          <span><strong>O&amp;M:</strong> $15/kW/yr</span>
+          <span><strong>Electricity escalation:</strong> 2.5%/yr</span>
+          <span><strong>ITC:</strong> 30% in Year 0</span>
+          <span><strong>Financing:</strong> All equity</span>
+        </div>
+
+        {/* ── Cash flow table ── */}
+        <section>
+          <h2 className="text-sm font-semibold uppercase tracking-widest text-slate-400 mb-4">
+            25-Year Cash Flow Analysis
+          </h2>
+          <CashFlowTable rows={model.rows} />
+        </section>
+
+        {/* Footer */}
+        <footer className="text-center text-xs text-slate-400 pb-6">
+          Electricity rates sourced from electricchoice.com · Model assumes all-equity financing, no degradation
+        </footer>
+
+      </main>
+    </div>
+  );
+}
+
+// ─── Mount ────────────────────────────────────────────────────────────────────
+const root = ReactDOM.createRoot(document.getElementById('root'));
+root.render(<App />);
+</script>
+</body>
+</html>
