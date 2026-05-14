@@ -91,14 +91,17 @@ const ELECTRICITY_RATES = {
 const STATES = Object.keys(ELECTRICITY_RATES).sort();
 
 // ─── Financial model constants ────────────────────────────────────────────────
-const KWH_PER_KW              = 1400;
-const ESCALATION_RATE         = 0.025;
-const OM_COST_PER_KW          = 15;
-const ITC_RATE                = 0.30;
-const PROJECT_YEARS           = 25;
-// Tiered installed cost curve: $/W declines with system size as fixed soft
-// costs (permitting, engineering, interconnection labor) are spread over more
-// watts and bulk equipment pricing kicks in. Anchors are industry estimates.
+const KWH_PER_KW      = 1400;   // location-agnostic first-year specific yield (kWh/kW DC)
+const DEGRADATION_RATE = 0.005; // 0.5%/yr — industry standard PV cell degradation
+const ESCALATION_RATE  = 0.025; // 2.5%/yr electricity price escalation
+const OM_COST_PER_KW   = 15;    // $/kW/yr flat O&M (inverter, monitoring, cleaning)
+const ITC_RATE         = 0.30;  // 30% federal Investment Tax Credit on hardware cost
+const PROJECT_YEARS    = 25;    // standard PV module warranty horizon
+
+// Tiered installed cost ($/W) — fixed soft costs (permitting, engineering,
+// interconnection labor) spread over more watts at larger sizes; bulk
+// equipment pricing reduces module/inverter unit costs. Anchors are
+// industry estimates; linear interpolation between them.
 const COST_CURVE = [
   [1,    3.50],
   [5,    3.00],
@@ -110,6 +113,8 @@ const COST_CURVE = [
   [1000, 1.30],
 ];
 
+// Piecewise-linear interpolation over COST_CURVE anchors.
+// Returns the blended $/W for any system size between 1 kW and 1 MW.
 function getCostPerWatt(systemKW) {
   if (systemKW <= COST_CURVE[0][0]) return COST_CURVE[0][1];
   if (systemKW >= COST_CURVE[COST_CURVE.length - 1][0]) return COST_CURVE[COST_CURVE.length - 1][1];
@@ -117,49 +122,63 @@ function getCostPerWatt(systemKW) {
     const [x1, y1] = COST_CURVE[i];
     const [x2, y2] = COST_CURVE[i + 1];
     if (systemKW >= x1 && systemKW <= x2) {
-      const t = (systemKW - x1) / (x2 - x1);
+      const t = (systemKW - x1) / (x2 - x1); // normalized position in segment
       return y1 + t * (y2 - y1);
     }
   }
 }
 
 // ─── IRR via bisection ────────────────────────────────────────────────────────
+// Bisection is preferred over Newton-Raphson here: Newton can diverge or
+// converge to the wrong root for non-conventional cash flows (e.g. very low
+// electricity-rate states where early years are negative but the ITC makes
+// Year 0 positive). Bisection always converges given a sign-change bracket.
 function calcIRR(cashFlows) {
   const npv = (r) => cashFlows.reduce((sum, cf, t) => sum + cf / Math.pow(1 + r, t), 0);
+  // Return null (displayed as "—") if no real IRR exists in [-99.99%, 500%]
   if (npv(-0.9999) * npv(5.0) > 0) return null;
   let lo = -0.9999, hi = 5.0;
   for (let i = 0; i < 300; i++) {
     const mid = (lo + hi) / 2;
-    if (Math.abs(hi - lo) < 1e-9) break;
+    if (Math.abs(hi - lo) < 1e-9) break; // converged to 9 decimal places
     npv(mid) > 0 ? (lo = mid) : (hi = mid);
   }
   return (lo + hi) / 2;
 }
 
 // ─── 25-year cash flow model ──────────────────────────────────────────────────
+// Returns a 26-element rows array (Year 0 through Year 25) plus summary metrics.
+//
+// Year 0:  Net CF = −Capex + ITC credit  (ITC applied immediately as a tax credit)
+// Year n:  Generation(n) = annualGen × (1 − 0.005)^(n−1)   [panel degradation]
+//          Revenue(n)    = Generation(n) × rate × (1.025)^(n−1)  [price escalation]
+//          Net CF(n)     = Revenue(n) − O&M
 function buildCashFlows(systemKW, state) {
   const costPerWatt  = getCostPerWatt(systemKW);
   const hardwareCost = systemKW * 1000 * costPerWatt;
   const totalCapex   = hardwareCost;
   const itcCredit    = hardwareCost * ITC_RATE;
-  const annualGen    = systemKW * KWH_PER_KW;
+  const annualGen    = systemKW * KWH_PER_KW; // Year 1 generation before degradation
   const rate         = ELECTRICITY_RATES[state];
   const annualOM     = systemKW * OM_COST_PER_KW;
 
   const rows = [];
 
   const year0Net = -totalCapex + itcCredit;
-  rows.push({ year: 0, revenue: 0, itcCredit, capex: -totalCapex, om: 0, netCF: year0Net, cumulativeCF: year0Net });
+  rows.push({ year: 0, genKwh: 0, revenue: 0, itcCredit, capex: -totalCapex, om: 0, netCF: year0Net, cumulativeCF: year0Net });
 
   for (let n = 1; n <= PROJECT_YEARS; n++) {
-    const revenue      = annualGen * rate * Math.pow(1 + ESCALATION_RATE, n - 1);
+    // Degradation compounds from Year 1 baseline (Year 1 = full output, no decay yet)
+    const genKwh       = annualGen * Math.pow(1 - DEGRADATION_RATE, n - 1);
+    const revenue      = genKwh * rate * Math.pow(1 + ESCALATION_RATE, n - 1);
     const netCF        = revenue - annualOM;
     const cumulativeCF = rows[n - 1].cumulativeCF + netCF;
-    rows.push({ year: n, revenue, itcCredit: 0, capex: 0, om: annualOM, netCF, cumulativeCF });
+    rows.push({ year: n, genKwh, revenue, itcCredit: 0, capex: 0, om: annualOM, netCF, cumulativeCF });
   }
 
   const irrValue = calcIRR(rows.map(r => r.netCF));
 
+  // Linear interpolation within the payback year for a fractional result
   let payback = null;
   for (let i = 1; i < rows.length; i++) {
     if (rows[i].cumulativeCF >= 0) {
@@ -238,6 +257,7 @@ function CashFlowTable({ rows }) {
         <thead>
           <tr style={{ background: '#F97316' }} className="text-xs uppercase tracking-wider">
             <th className="px-4 py-3 text-left text-white">Year</th>
+            <th className="px-4 py-3 text-white/80">Generation (kWh)</th>
             <th className="px-4 py-3 text-white/80">Revenue</th>
             <th className="px-4 py-3 text-white/80">O&amp;M</th>
             <th className="px-4 py-3 text-white/80">ITC Credit</th>
@@ -253,6 +273,7 @@ function CashFlowTable({ rows }) {
               <td className="px-4 py-2.5 text-left font-semibold text-slate-700">
                 {row.year === 0 ? 'Year 0' : `Year ${row.year}`}
               </td>
+              <td className="px-4 py-2.5 text-slate-600">{row.genKwh > 0 ? fmt.kwh(row.genKwh) : '—'}</td>
               <td className="px-4 py-2.5 text-slate-600">{row.revenue > 0 ? fmt.currency(row.revenue) : '—'}</td>
               <td className="px-4 py-2.5 text-slate-600">{row.om > 0 ? fmt.currency(-row.om) : '—'}</td>
               <td className="px-4 py-2.5 text-emerald-600 font-semibold">{row.itcCredit > 0 ? '+' + fmt.currency(row.itcCredit) : '—'}</td>
@@ -341,6 +362,7 @@ function PrintReport({ state, systemKW, model }) {
           {[
             `Installed cost: $${model.costPerWatt.toFixed(2)}/W (tiered by system size)`,
             'Generation: 1,400 kWh/kW/yr (location-agnostic)',
+            'Panel degradation: 0.5%/yr',
             'Electricity escalation: 2.5% per year',
             'O&M: $15/kW/yr (flat, years 1–25)',
             'ITC: 30% of hardware cost applied in Year 0',
@@ -359,7 +381,7 @@ function PrintReport({ state, systemKW, model }) {
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
           <thead>
             <tr style={{ background: '#F97316' }}>
-              {['Year', 'Annual Revenue', 'O&M', 'Net Cash Flow', 'Cumulative CF'].map(h => (
+              {['Year', 'Generation (kWh)', 'Annual Revenue', 'O&M', 'Net Cash Flow', 'Cumulative CF'].map(h => (
                 <th key={h} style={{ padding: '9px 12px', color: 'white', textAlign: h === 'Year' ? 'left' : 'right', fontWeight: 600, fontSize: 10, letterSpacing: '0.04em' }}>{h}</th>
               ))}
             </tr>
@@ -370,6 +392,7 @@ function PrintReport({ state, systemKW, model }) {
               return (
                 <tr key={row.year} style={{ background: bg, borderBottom: '1px solid #F3F4F6' }}>
                   <td style={{ ...CELL(false), fontWeight: 700 }}>{row.year === 0 ? 'Year 0 (inception)' : `Year ${row.year}`}</td>
+                  <td style={CELL(true)}>{row.genKwh > 0 ? fmt.kwh(row.genKwh) : '—'}</td>
                   <td style={CELL(true)}>{row.revenue > 0 ? fmt.currency(row.revenue) : '—'}</td>
                   <td style={row.om > 0 ? NEG_CELL(true) : CELL(true)}>{row.om > 0 ? fmt.currency(-row.om) : '—'}</td>
                   <td style={row.netCF < 0 ? NEG_CELL(true) : CELL(true)}>{row.netCF >= 0 ? '+' : ''}{fmt.currency(row.netCF)}</td>
@@ -386,7 +409,7 @@ function PrintReport({ state, systemKW, model }) {
 
       {/* ── Footer ── */}
       <div style={{ padding: '12px 32px', borderTop: '1px solid #E5E7EB', display: 'flex', justifyContent: 'space-between', fontSize: 10, color: '#9CA3AF' }}>
-        <span>Electricity rates: electricchoice.com · All-equity, no panel degradation assumed</span>
+        <span>Electricity rates: electricchoice.com · All-equity · 0.5%/yr panel degradation</span>
         <span>framenergy.com</span>
       </div>
     </div>
@@ -418,9 +441,10 @@ function App() {
 
   const handleDownloadCSV = () => {
     const rate = ELECTRICITY_RATES[state];
-    const headers = ['Year', 'Revenue ($)', 'O&M Cost ($)', 'ITC Credit ($)', 'Capex ($)', 'Net Cash Flow ($)', 'Cumulative CF ($)'];
+    const headers = ['Year', 'Generation (kWh)', 'Revenue ($)', 'O&M Cost ($)', 'ITC Credit ($)', 'Capex ($)', 'Net Cash Flow ($)', 'Cumulative CF ($)'];
     const dataRows = model.rows.map(r => [
       r.year === 0 ? 'Year 0' : `Year ${r.year}`,
+      r.genKwh > 0 ? Math.round(r.genKwh).toString() : '0',
       r.revenue > 0  ? r.revenue.toFixed(2)   : '0',
       r.om > 0       ? (-r.om).toFixed(2)     : '0',
       r.itcCredit > 0 ? r.itcCredit.toFixed(2) : '0',
@@ -454,6 +478,8 @@ function App() {
     html2pdf().set({
       margin: 0,
       filename,
+      // PNG avoids JPEG compression artifacts on text; scale:4 renders at 4×
+      // resolution so the rasterized PDF stays sharp when zoomed or printed.
       image:       { type: 'png' },
       html2canvas: { scale: 4, useCORS: true, logging: false, imageTimeout: 0 },
       jsPDF:       { unit: 'mm', format: 'a4', orientation: 'portrait' },
@@ -561,6 +587,7 @@ function App() {
         <div className="flex flex-wrap gap-2">
           {[
             ['⚡', 'Generation', '1,400 kWh/kW/yr'],
+            ['📉', 'Degradation', '0.5%/yr'],
             ['🔧', 'Installed cost', `$${model.costPerWatt.toFixed(2)}/W (tiered)`],
             ['🔩', 'O&M', '$15/kW/yr'],
             ['📈', 'Escalation', '2.5%/yr'],
@@ -585,7 +612,7 @@ function App() {
         </section>
 
         <footer className="text-center text-xs text-slate-400 pb-6">
-          Electricity rates sourced from electricchoice.com · Model assumes all-equity financing, no panel degradation
+          Electricity rates sourced from electricchoice.com · Model assumes all-equity financing and 0.5%/yr panel degradation
         </footer>
       </main>
     </div>
