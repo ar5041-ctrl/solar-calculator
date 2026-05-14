@@ -273,86 +273,120 @@ function PrintReport({ state, systemKW, model }) {
   const itc     = model.hardwareCost * ITC_RATE;
   const netCost = model.totalCapex - itc;
 
+  // Milestone years shown in the summary table
+  const MILESTONES = [0, 1, 5, 10, 15, 20, 25];
+  const milestoneRows = MILESTONES.map(y => model.rows[y]);
+
+  // Shared text colors — no green anywhere
+  const COL_LABEL = { fontSize: 10, fontWeight: 700, color: '#9CA3AF', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 6 };
+  const COL_VALUE = { fontSize: 22, fontWeight: 800, color: '#111827', marginBottom: 2 };
+  const COL_SUB   = { fontSize: 11, color: '#6B7280' };
+  const CELL      = (right) => ({ padding: '8px 12px', textAlign: right ? 'right' : 'left', color: '#1E293B', fontSize: 11 });
+  const NEG_CELL  = (right) => ({ ...CELL(right), color: '#DC2626', fontWeight: 600 });
+
   return (
-    <div id="print-report" className="print-only" style={{ fontFamily: 'Inter, sans-serif' }}>
-      {/* Report header */}
-      <div style={{ background: '#F97316', color: 'white', padding: '32px', marginBottom: '24px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
-          <div style={{ background: 'rgba(255,255,255,0.25)', width: 36, height: 36, borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <span style={{ color: 'white', fontWeight: 800, fontSize: 16 }}>F</span>
+    <div id="print-report" className="print-only" style={{ fontFamily: 'Inter, sans-serif', width: '210mm', background: 'white' }}>
+
+      {/* ── Header ── */}
+      <div style={{ background: '#F97316', color: 'white', padding: '28px 32px 24px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 20 }}>
+          <div style={{ background: 'rgba(255,255,255,0.2)', width: 34, height: 34, borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <span style={{ color: 'white', fontWeight: 800, fontSize: 15 }}>F</span>
           </div>
           <div>
-            <div style={{ fontWeight: 800, fontSize: 18 }}>Fram Energy</div>
-            <div style={{ color: '#94A3B8', fontSize: 12 }}>Solar Project Financial Report</div>
+            <div style={{ fontWeight: 800, fontSize: 17, letterSpacing: '-0.3px' }}>Fram Energy</div>
+            <div style={{ color: 'rgba(255,255,255,0.65)', fontSize: 11, marginTop: 1 }}>Solar Project Summary</div>
           </div>
-          <div style={{ marginLeft: 'auto', textAlign: 'right', fontSize: 12, color: '#94A3B8' }}>
+          <div style={{ marginLeft: 'auto', textAlign: 'right', fontSize: 11, color: 'rgba(255,255,255,0.65)' }}>
             Generated {fmt.date()}
           </div>
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 24 }}>
-          <div><div style={{ color: '#3DD598', fontSize: 11, marginBottom: 4 }}>STATE</div><div style={{ fontSize: 20, fontWeight: 700 }}>{state}</div></div>
-          <div><div style={{ color: '#3DD598', fontSize: 11, marginBottom: 4 }}>SYSTEM SIZE</div><div style={{ fontSize: 20, fontWeight: 700 }}>{systemKW} kW DC</div></div>
-          <div><div style={{ color: '#3DD598', fontSize: 11, marginBottom: 4 }}>ELECTRICITY RATE</div><div style={{ fontSize: 20, fontWeight: 700 }}>{(rate * 100).toFixed(2)} ¢/kWh</div></div>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 0, background: 'rgba(255,255,255,0.1)', borderRadius: 10, overflow: 'hidden' }}>
+          {[
+            ['State', state],
+            ['System Size', `${systemKW} kW DC`],
+            ['Electricity Rate', `${(rate * 100).toFixed(2)} ¢/kWh`],
+          ].map(([label, val], i) => (
+            <div key={label} style={{ padding: '12px 16px', borderLeft: i > 0 ? '1px solid rgba(255,255,255,0.15)' : 'none' }}>
+              <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.6)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.07em', marginBottom: 3 }}>{label}</div>
+              <div style={{ fontSize: 16, fontWeight: 700 }}>{val}</div>
+            </div>
+          ))}
         </div>
       </div>
 
-      {/* Metrics */}
-      <div style={{ padding: '0 32px 24px', display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 16 }}>
-        {[
-          { label: 'Net Upfront Cost', val: fmt.currency(netCost), sub: `Gross: ${fmt.currency(model.totalCapex)} less ${fmt.currency(itc)} ITC` },
-          { label: 'Annual Generation', val: fmt.kwh(model.annualGen), sub: `${KWH_PER_KW} kWh/kW · ${systemKW} kW` },
-          { label: 'Project IRR', val: fmt.pct(model.irrValue), sub: '25-yr unlevered return' },
-          { label: 'Payback Period', val: fmt.years(model.payback), sub: 'Simple cash payback' },
-        ].map(m => (
-          <div key={m.label} style={{ border: '1px solid #E2E8F0', borderRadius: 12, padding: 16 }}>
-            <div style={{ fontSize: 10, fontWeight: 700, color: '#94A3B8', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 8 }}>{m.label}</div>
-            <div style={{ fontSize: 22, fontWeight: 800, color: '#0B1829', marginBottom: 4 }}>{m.val}</div>
-            <div style={{ fontSize: 11, color: '#94A3B8' }}>{m.sub}</div>
-          </div>
-        ))}
-      </div>
-
-      {/* Assumptions */}
-      <div style={{ padding: '0 32px 24px' }}>
-        <div style={{ fontSize: 11, fontWeight: 700, color: '#94A3B8', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 8 }}>Model Assumptions</div>
-        <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', fontSize: 12, color: '#475569' }}>
-          <span>${model.costPerWatt.toFixed(2)}/W installed cost (tiered)</span>
-          <span>1,400 kWh/kW/yr generation</span>
-          <span>2.5%/yr electricity escalation</span>
-          <span>$15/kW/yr O&amp;M (flat)</span>
-          <span>30% ITC on hardware · All-equity</span>
+      {/* ── Key Metrics ── */}
+      <div style={{ padding: '24px 32px 20px' }}>
+        <div style={{ fontSize: 11, fontWeight: 700, color: '#9CA3AF', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 14 }}>Key Metrics</div>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 12 }}>
+          {[
+            { label: 'Net Upfront Cost',   val: fmt.currency(netCost),          sub: `${fmt.currency(model.totalCapex)} gross · ${fmt.currency(itc)} ITC` },
+            { label: 'Annual Generation',  val: fmt.kwh(model.annualGen),        sub: `${KWH_PER_KW} kWh/kW · ${systemKW} kW` },
+            { label: 'Project IRR',        val: fmt.pct(model.irrValue),         sub: '25-year unlevered return' },
+            { label: 'Payback Period',     val: fmt.years(model.payback),        sub: 'Simple cash payback' },
+          ].map(m => (
+            <div key={m.label} style={{ border: '1px solid #E5E7EB', borderRadius: 10, padding: '14px 14px 12px' }}>
+              <div style={COL_LABEL}>{m.label}</div>
+              <div style={COL_VALUE}>{m.val}</div>
+              <div style={COL_SUB}>{m.sub}</div>
+            </div>
+          ))}
         </div>
       </div>
 
-      {/* Cash flow table */}
-      <div style={{ padding: '0 32px 32px' }}>
-        <div style={{ fontSize: 11, fontWeight: 700, color: '#94A3B8', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 8 }}>25-Year Cash Flow Analysis</div>
+      {/* ── Assumptions ── */}
+      <div style={{ padding: '0 32px 22px' }}>
+        <div style={{ fontSize: 11, fontWeight: 700, color: '#9CA3AF', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 10 }}>Model Assumptions</div>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px 32px' }}>
+          {[
+            `Installed cost: $${model.costPerWatt.toFixed(2)}/W (tiered by system size)`,
+            'Generation: 1,400 kWh/kW/yr (location-agnostic)',
+            'Electricity escalation: 2.5% per year',
+            'O&M: $15/kW/yr (flat, years 1–25)',
+            'ITC: 30% of hardware cost applied in Year 0',
+            'Financing: All equity — no debt assumed',
+          ].map(a => (
+            <div key={a} style={{ fontSize: 11, color: '#374151', display: 'flex', gap: 6 }}>
+              <span style={{ color: '#F97316', fontWeight: 700, flexShrink: 0 }}>·</span>{a}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* ── Milestone Cash Flows ── */}
+      <div style={{ padding: '0 32px 28px' }}>
+        <div style={{ fontSize: 11, fontWeight: 700, color: '#9CA3AF', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 10 }}>Cash Flow Milestones</div>
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
           <thead>
             <tr style={{ background: '#F97316' }}>
-              {['Year','Revenue','O&M','ITC Credit','Capex','Net Cash Flow','Cumulative CF'].map(h => (
-                <th key={h} style={{ padding: '8px 10px', color: 'rgba(255,255,255,0.85)', textAlign: h === 'Year' ? 'left' : 'right', fontWeight: 600 }}>{h}</th>
+              {['Year', 'Annual Revenue', 'O&M', 'Net Cash Flow', 'Cumulative CF'].map(h => (
+                <th key={h} style={{ padding: '9px 12px', color: 'white', textAlign: h === 'Year' ? 'left' : 'right', fontWeight: 600, fontSize: 10, letterSpacing: '0.04em' }}>{h}</th>
               ))}
             </tr>
           </thead>
           <tbody>
-            {model.rows.map((row, idx) => (
-              <tr key={row.year} style={{ background: idx % 2 === 0 ? 'white' : '#F8FAFC', borderBottom: '1px solid #F1F5F9' }}>
-                <td style={{ padding: '6px 10px', fontWeight: 600, color: '#0F172A', textAlign: 'left' }}>{row.year === 0 ? 'Year 0' : `Year ${row.year}`}</td>
-                <td style={{ padding: '6px 10px', textAlign: 'right', color: '#475569' }}>{row.revenue > 0 ? fmt.currency(row.revenue) : '—'}</td>
-                <td style={{ padding: '6px 10px', textAlign: 'right', color: '#475569' }}>{row.om > 0 ? fmt.currency(-row.om) : '—'}</td>
-                <td style={{ padding: '6px 10px', textAlign: 'right', color: '#059669', fontWeight: 600 }}>{row.itcCredit > 0 ? '+' + fmt.currency(row.itcCredit) : '—'}</td>
-                <td style={{ padding: '6px 10px', textAlign: 'right', color: '#DC2626', fontWeight: 600 }}>{row.capex < 0 ? fmt.currency(row.capex) : '—'}</td>
-                <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: 700, color: row.netCF >= 0 ? '#059669' : '#DC2626' }}>{row.netCF >= 0 ? '+' : ''}{fmt.currency(row.netCF)}</td>
-                <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: 700, color: row.cumulativeCF >= 0 ? '#059669' : '#DC2626' }}>{row.cumulativeCF >= 0 ? '+' : ''}{fmt.currency(row.cumulativeCF)}</td>
-              </tr>
-            ))}
+            {milestoneRows.map((row, idx) => {
+              const bg = idx % 2 === 0 ? 'white' : '#F9FAFB';
+              return (
+                <tr key={row.year} style={{ background: bg, borderBottom: '1px solid #F3F4F6' }}>
+                  <td style={{ ...CELL(false), fontWeight: 700 }}>{row.year === 0 ? 'Year 0 (inception)' : `Year ${row.year}`}</td>
+                  <td style={CELL(true)}>{row.revenue > 0 ? fmt.currency(row.revenue) : '—'}</td>
+                  <td style={row.om > 0 ? NEG_CELL(true) : CELL(true)}>{row.om > 0 ? fmt.currency(-row.om) : '—'}</td>
+                  <td style={row.netCF < 0 ? NEG_CELL(true) : CELL(true)}>{row.netCF >= 0 ? '+' : ''}{fmt.currency(row.netCF)}</td>
+                  <td style={row.cumulativeCF < 0 ? NEG_CELL(true) : CELL(true)}>{row.cumulativeCF >= 0 ? '+' : ''}{fmt.currency(row.cumulativeCF)}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
+        <div style={{ marginTop: 8, fontSize: 10, color: '#9CA3AF' }}>
+          Showing Years 0, 1, 5, 10, 15, 20, and 25. Full 26-row table available via Export CSV.
+        </div>
       </div>
 
-      <div style={{ padding: '16px 32px', borderTop: '1px solid #E2E8F0', display: 'flex', justifyContent: 'space-between', fontSize: 10, color: '#94A3B8' }}>
-        <span>Electricity rates: electricchoice.com · All-equity model, no panel degradation assumed</span>
+      {/* ── Footer ── */}
+      <div style={{ padding: '12px 32px', borderTop: '1px solid #E5E7EB', display: 'flex', justifyContent: 'space-between', fontSize: 10, color: '#9CA3AF' }}>
+        <span>Electricity rates: electricchoice.com · All-equity, no panel degradation assumed</span>
         <span>framenergy.com</span>
       </div>
     </div>
@@ -420,9 +454,9 @@ function App() {
     html2pdf().set({
       margin: 0,
       filename,
-      image:      { type: 'jpeg', quality: 0.98 },
-      html2canvas: { scale: 2, useCORS: true, logging: false },
-      jsPDF:      { unit: 'mm', format: 'a4', orientation: 'portrait' },
+      image:       { type: 'png' },
+      html2canvas: { scale: 4, useCORS: true, logging: false, imageTimeout: 0 },
+      jsPDF:       { unit: 'mm', format: 'a4', orientation: 'portrait' },
     }).from(el).save().then(() => { el.style.display = 'none'; });
   };
 
